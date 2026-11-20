@@ -1,0 +1,413 @@
+    restart:
+    with(LinearAlgebra):
+    with(combinat):
+
+    ########################################################################
+    # A. 传统方法：由各阶行列式因子计算不变因子
+    ########################################################################
+
+    # 计算 A 的第 k 阶行列式因子：
+    # Delta_k = gcd{det(A[I,J]) : |I|=|J|=k}.
+    # 采用流式 gcd 更新，不保存全部子式。
+    KthDeterminantalDivisor := proc(A::Matrix, k::posint)
+        local m, n, rowSets, colSets, rs, cs, detv, g;
+
+        m := RowDimension(A);
+        n := ColumnDimension(A);
+
+        if min(m,n) < k then
+            return 0;
+        end if;
+
+        rowSets := choose([$ (1..m)], k);
+        colSets := choose([$ (1..n)], k);
+        g := 0;
+
+        for rs in rowSets do
+            for cs in colSets do
+                detv := expand(Determinant(SubMatrix(A, rs, cs)));
+
+                if detv <> 0 then
+                    if g = 0 then
+                        g := detv;
+                    else
+                        g := gcd(g, detv);
+                    end if;
+
+                    # 非零常数是多项式环中的单位，后续 gcd 不会改变结果。
+                    if type(g, constant) and g <> 0 then
+                        return g;
+                    end if;
+                end if;
+            end do;
+        end do;
+
+        return normal(g);
+    end proc:
+
+
+    # 传统方法：支持一般 l×m 矩阵。
+    # 返回所有非零不变因子；零不变因子不在列表中重复输出。
+    InvariantFactors := proc(A::Matrix)
+        local m, n, rmax, Delta, rankA, k, g, d, t0, elapsed;
+
+        m := RowDimension(A);
+        n := ColumnDimension(A);
+
+        if m = 0 or n = 0 then
+            error "输入矩阵的行数和列数必须为正";
+        end if;
+
+        rmax := min(m,n);
+        Delta := Array(0..rmax);
+        Delta[0] := 1;
+        rankA := 0;
+
+        # 计时不包含矩阵打印和结果打印。
+        t0 := time();
+
+        for k from 1 to rmax do
+            g := KthDeterminantalDivisor(A, k);
+
+            if g = 0 then
+                break;
+            end if;
+
+            Delta[k] := g;
+            rankA := k;
+        end do;
+
+        d := [];
+        for k from 1 to rankA do
+            d := [op(d), normal(Delta[k]/Delta[k-1])];
+        end do;
+
+        elapsed := time() - t0;
+
+        printf("传统行列式因子方法：矩阵阶数 %d x %d，秩 %d\n",
+               m, n, rankA);
+        printf("非零不变因子：%a\n", d);
+        printf("核心计算时间：%.4f 秒\n", elapsed);
+
+        return [d, elapsed];
+    end proc:
+
+
+    ########################################################################
+    # B. 新算法：辅助函数
+    ########################################################################
+
+    # 提取关于单个变量 v 的本原部分。
+    # 对非零有理函数先清除分母，再提取关于 v 的容度。
+    PrimPart := proc(p, v)
+        local q, cc;
+
+        q := normal(p);
+
+        if q = 0 then
+            return 0;
+        end if;
+
+        q := expand(numer(q));
+        cc := content(q, v);
+
+        if cc = 0 then
+            return 0;
+        end if;
+
+        return normal(q/cc);
+    end proc:
+
+
+    # 提取关于变量组 vlist 的整体容度。
+    # 逐变量计算容度，但不逐步除去本原部分；最后返回整体容度。
+    MultiCont := proc(p, vlist::list)
+        local c, v;
+
+        c := expand(p);
+
+        if c = 0 then
+            return 0;
+        end if;
+
+        for v in vlist do
+            c := content(c, v);
+
+            if c = 0 then
+                return 0;
+            end if;
+        end do;
+
+        return expand(c);
+    end proc:
+
+
+    ########################################################################
+    # C. 新算法：递归计算 Smith 型不变因子
+    ########################################################################
+
+    # 输入：
+    #   F    -- l×l 满秩多元多项式矩阵
+    #   vars -- 变量列表 [x1,...,xk]
+    #
+    # 输出：
+    #   [d, elapsed]
+    #   d       -- 非零不变因子列表 [d1,...,dl]
+    #   elapsed -- 各递归层核心计算时间之和
+    #
+    # 数学步骤：
+    #   1. 在 Frac(K[x1,...,x{k-1}])[xk] 上计算一元 Smith 型；
+    #   2. 提取关于 xk 的本原不变因子 fi；
+    #   3. 对原矩阵递归计算前 k-1 个变量上的局部 Smith 型；
+    #   4. 将递归结果规范化为关于变量组 x1,...,x{k-1} 的本原多项式 gi；
+    #   5. 令 ai = content_xk(gi)，恢复 di = ai*fi。
+    #
+    Algorithm2 := proc(F::Matrix, vars::list)
+        local k, l, i, t0, t_pid, t_norm, t_cont,
+              SFpid, f, g, g_i, cv, ai, d,
+              rec_result, rec_diag, rec_time, xk;
+
+        k := nops(vars);
+        l := RowDimension(F);
+
+        if k < 1 then
+            error "vars 必须至少包含一个变量";
+        end if;
+
+        if RowDimension(F) <> ColumnDimension(F) then
+            error "Algorithm2 当前仅适用于方阵";
+        end if;
+
+        if nops(convert(vars, set)) <> k then
+            error "vars 中的变量必须互不相同";
+        end if;
+
+        if k = 1 then
+            t0 := time();
+            SFpid := SmithForm(F, vars[1]);
+            d := [seq(normal(SFpid[i,i]), i=1..l)];
+            t_pid := time() - t0;
+
+            return [d, t_pid];
+        end if;
+
+        xk := vars[k];
+
+        # Step 1：在当前变量 xk 上计算一元 Smith 型并提取本原部分。
+        t0 := time();
+        SFpid := SmithForm(F, xk);
+        f := [seq(PrimPart(SFpid[i,i], xk), i=1..l)];
+        t_pid := time() - t0;
+
+        # Step 2：对前 k-1 个变量递归计算。
+        rec_result := Algorithm2(F, vars[1..k-1]);
+        rec_diag := rec_result[1];
+        rec_time := rec_result[2];
+
+        # Step 3：清除递归结果中的分母，并提取关于前 k-1 个变量组的本原部分。
+        t0 := time();
+
+        g := [];
+
+        for i from 1 to l do
+            cv := 0;
+            g_i := expand(numer(normal(rec_diag[i])));
+            cv := MultiCont(g_i, [op(vars[1..k-1])]);
+
+            if cv = 0 then
+                error "递归不变因子意外为零";
+            end if;
+
+            g_i := normal(g_i/cv);
+            g := [op(g), g_i];
+        end do;
+
+        t_norm := time() - t0;
+
+        # Step 4：提取互补方向的容度并重构原环不变因子。
+        t0 := time();
+
+        d := [];
+
+        for i from 1 to l do
+            ai := content(expand(g[i]), xk);
+            d := [op(d), expand(ai*f[i])];
+        end do;
+
+        t_cont := time() - t0;
+
+        return [d, t_pid + t_norm + t_cont + rec_time];
+    end proc:
+
+
+    ########################################################################
+    # D. 结果检查
+    ########################################################################
+
+    # 检查两个多项式是否相伴（相差一个非零常数因子）。
+    AreAssociates := proc(p, q)
+        local ratio;
+
+        if p = 0 or q = 0 then
+            return evalb(p = 0 and q = 0);
+        end if;
+
+        ratio := normal(p/q);
+        return evalb(type(ratio, constant) and ratio <> 0);
+    end proc:
+
+
+    # 必要条件检查：乘积与行列式相伴，且满足整除链。
+    VerifyNecessaryConditions := proc(F::Matrix, diaglist::list)
+        local l, detF, prodD, ratio, i, ok;
+
+        l := RowDimension(F);
+
+        if RowDimension(F) <> ColumnDimension(F) then
+            error "该检查函数要求方阵";
+        end if;
+
+        if nops(diaglist) <> l then
+            error "不变因子列表长度与矩阵阶数不一致";
+        end if;
+
+        detF := expand(Determinant(F));
+        prodD := expand(mul(diaglist[i], i=1..l));
+
+        printf("det(F) = %a\n", detF);
+        printf("乘积   = %a\n", prodD);
+
+        ok := true;
+        ratio := normal(detF/prodD);
+
+        if not (type(ratio, constant) and ratio <> 0) then
+            ok := false;
+            printf("乘积检查：FAIL\n");
+        else
+            printf("乘积检查：PASS，相伴因子 = %a\n", ratio);
+        end if;
+
+        for i from 1 to l-1 do
+            if not divide(expand(diaglist[i+1]), expand(diaglist[i])) then
+                ok := false;
+                printf("整除检查 d[%d] | d[%d]：FAIL\n", i, i+1);
+            end if;
+        end do;
+
+        if ok then
+            printf("必要条件检查：PASS\n");
+        else
+            printf("必要条件检查：FAIL\n");
+        end if;
+
+        return ok;
+    end proc:
+
+
+    # 对角矩阵 D=diag(a1,...,al) 的真正不变因子。
+    # 只需枚举对角子式，共 sum_k binomial(l,k) 个候选乘积，
+    # 不需要枚举一般矩阵的所有 k 阶子式。
+    DiagonalInvariantFactors := proc(diagEntries::list)
+        local l, Delta, k, I, p, g, d;
+
+        l := nops(diagEntries);
+
+        if l = 0 then
+            error "对角元列表不能为空";
+        end if;
+
+        for k from 1 to l do
+            if diagEntries[k] = 0 then
+                error "该函数当前要求初始对角矩阵满秩";
+            end if;
+        end do;
+
+        Delta := Array(0..l);
+        Delta[0] := 1;
+
+        for k from 1 to l do
+            g := 0;
+
+            for I in choose([$ (1..l)], k) do
+                p := mul(diagEntries[I[j]], j=1..k);
+
+                if g = 0 then
+                    g := p;
+                else
+                    g := gcd(g,p);
+                end if;
+
+                if type(g, constant) and g <> 0 then
+                    break;
+                end if;
+            end do;
+
+            Delta[k] := normal(g);
+        end do;
+
+        d := [seq(normal(Delta[k]/Delta[k-1]), k=1..l)];
+        return d;
+    end proc:
+
+
+    # 对 F=U.D.V 形式生成的样本进行独立验证。
+    # diagEntries 是构造时使用的 D 的对角元列表。
+    VerifyAgainstDiagonal := proc(computed::list, diagEntries::list)
+        local expected, l, i, ok;
+
+        expected := DiagonalInvariantFactors(diagEntries);
+        l := nops(expected);
+
+        if nops(computed) <> l then
+            printf("验证失败：不变因子数量不一致\n");
+            return false;
+        end if;
+
+        ok := true;
+
+        for i from 1 to l do
+            if not AreAssociates(computed[i], expected[i]) then
+                ok := false;
+                printf("第 %d 个不变因子不一致：\n", i);
+                printf("算法输出：%a\n", computed[i]);
+                printf("理论结果：%a\n", expected[i]);
+            end if;
+        end do;
+
+        if ok then
+            printf("独立验证：PASS\n");
+        else
+            printf("独立验证：FAIL\n");
+        end if;
+
+        return ok;
+    end proc:
+
+
+    ########################################################################
+    # E. 统一测试入口
+    ########################################################################
+
+    RunSmithTest := proc(testname::string, F::Matrix, vars::list,
+                         diagEntries::list)
+        local result, d, elapsed;
+
+        printf("\n========================================\n");
+        printf("测试：%s\n", testname);
+        printf("矩阵规模：%d x %d\n",
+               RowDimension(F), ColumnDimension(F));
+        printf("变量：%a\n", vars);
+        printf("========================================\n");
+
+        result := Algorithm2(F, vars);
+        d := result[1];
+        elapsed := result[2];
+
+        printf("新算法输出：diag(%a)\n", d);
+        printf("新算法核心计算时间：%.4f 秒\n", elapsed);
+
+        VerifyNecessaryConditions(F,d);
+        VerifyAgainstDiagonal(d,diagEntries);
+
+        return [d, elapsed];
+    end proc:

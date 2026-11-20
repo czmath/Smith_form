@@ -1,0 +1,17 @@
+# Maple session artifacts
+*.m
+*.lib
+*.ind
+*.hdb
+*.bak
+*~
+
+# Editors and IDEs
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,88 @@
+    多元多项式矩阵 Smith 型计算示例
+    ================================
+
+    一、加载程序
+    ------------
+    read "SmithForm.txt";
+    read "matrix_generation.txt";
+
+    randomize(123456);
+
+    二、二维矩阵样本
+    ----------------
+
+    vars2 := [x,y]:
+
+    # 生成方案 A 的 8 阶矩阵。
+    # sampleA 的结构为 [F,D,U,V]。
+    sampleA := MakeAData(8,vars2,16):
+
+    F := sampleA[1]:
+    D := sampleA[2]:
+
+    # 运行新算法，并用初始对角矩阵的真正不变因子独立验证。
+    resultA := RunSmithTest("二维方案 A",F,vars2,D):
+
+    # 传统方法计算同一个矩阵。
+    traditionalA := InvariantFactors(F):
+
+    三、其他二维样本
+    ----------------
+
+    sampleB := MakeBData(8,vars2,16):
+    RunSmithTest("二维方案 B",sampleB[1],vars2,sampleB[2]):
+
+    sampleC := MakeCData(8,vars2,16):
+    RunSmithTest("二维方案 C",sampleC[1],vars2,sampleC[2]):
+
+    四、三元矩阵样本
+    ----------------
+
+    vars3 := [x,y,z]:
+
+    sampleD := MakeDData(8,vars3,16):
+    RunSmithTest("三元方案 D",sampleD[1],vars3,sampleD[2]):
+
+    sampleE := MakeEData(8,vars3,16):
+    RunSmithTest("三元方案 E",sampleE[1],vars3,sampleE[2]):
+
+    五、后续多元扩展方案
+    --------------------
+
+    vars4 := [x,y,z,w]:
+
+    sampleProduct := MakeAProductData(8,vars4,16):
+    RunSmithTest("多元方案 A-product",
+                 sampleProduct[1],vars4,sampleProduct[2]):
+
+    sampleAA := MakeAAData(8,vars4,16):
+    RunSmithTest("多元方案 AA",
+                 sampleAA[1],vars4,sampleAA[2]):
+
+    sampleSum := MakeBSumData(8,vars4,16):
+    RunSmithTest("多元方案 B-sum",
+                 sampleSum[1],vars4,sampleSum[2]):
+
+    六、单独检查某个样本
+    --------------------
+
+    # 新算法输出
+    result := Algorithm2(F,vars2):
+    d_new := result[1]:
+    time_new := result[2]:
+
+    # 传统算法输出
+    result_trad := InvariantFactors(F):
+    d_trad := result_trad[1]:
+    time_trad := result_trad[2]:
+
+    # 对照初始对角矩阵得到的独立理论结果
+    d_expected := DiagonalInvariantFactors(D):
+
+    # 逐项按相伴关系比较
+    VerifyAgainstDiagonal(d_new,D):
+
+    # 检查乘积与整除链等必要条件
+    VerifyNecessaryConditions(F,d_new):
+
+    

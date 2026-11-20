@@ -1,0 +1,240 @@
+    restart:
+    with(LinearAlgebra):
+
+    ########################################################################
+    # A. 轻量多项式及随机幺模矩阵
+    ########################################################################
+
+    # 生成项数较少的多项式。
+    # 每项为常数或某个变量的低次幂，系数绝对值不超过 maxc。
+    LightPoly := proc(vars::list, max_deg::nonnegint, maxc::posint)
+        local p, c, v, mono, nterms, j;
+
+        nterms := `if`(rand(0..3)() = 0, 2, 1);
+        p := 0;
+
+        for j from 1 to nterms do
+            c := rand(-maxc..maxc)();
+
+            if c = 0 then
+                c := 1;
+            end if;
+
+            if max_deg = 0 or rand(0..1)() = 0 then
+                mono := 1;
+            else
+                v := vars[rand(1..nops(vars))()];
+                mono := v^rand(1..max_deg)();
+            end if;
+
+            p := p + c*mono;
+        end do;
+
+        return expand(p);
+    end proc:
+
+
+    # 通过初等行、列加法变换生成幺模矩阵。
+    # 返回的矩阵行列式为 1。
+    LightUnimodular := proc(l::posint, vars::list, numops::nonnegint,
+                            maxc::posint := 1, max_deg::nonnegint := 1)
+        local U, i, j, k, p;
+
+        if nops(vars) = 0 then
+            error "vars 不能为空";
+        end if;
+
+        if l = 1 and numops > 0 then
+            error "l=1 时不能执行需要两个不同下标的行列变换";
+        end if;
+
+        U := Matrix(l,l,(a,b) -> `if`(a=b,1,0));
+
+        for k from 1 to numops do
+            i := rand(1..l)();
+            j := rand(1..l)();
+
+            while i = j do
+                j := rand(1..l)();
+            end do;
+
+            p := LightPoly(vars,max_deg,maxc);
+
+            if rand(0..1)() = 0 then
+                U[i,..] := U[i,..] +~ p*U[j,..];
+            else
+                U[..,i] := U[..,i] +~ p*U[..,j];
+            end if;
+        end do;
+
+        return U;
+    end proc:
+
+
+    ########################################################################
+    # B. 统一样本构造
+    ########################################################################
+
+    # 输入对角元列表 diagEntries，构造 F=U.D.V。
+    # 返回 [F, diagEntries, U, V]，便于保留已知理论真值。
+    BuildSample := proc(l::posint, vars::list, numops::nonnegint,
+                        diagEntries::list)
+        local U, V, F;
+
+        if nops(diagEntries) <> l then
+            error "对角元列表长度必须等于矩阵阶数";
+        end if;
+
+        if nops(vars) = 0 then
+            error "vars 不能为空";
+        end if;
+
+        if l > 1 and numops < 0 then
+            error "numops 必须非负";
+        end if;
+
+        U := LightUnimodular(l,vars,numops,1,1);
+        V := LightUnimodular(l,vars,numops,1,1);
+
+        F := expand(U . DiagonalMatrix(diagEntries) . V);
+
+        return [F,diagEntries,U,V];
+    end proc:
+
+
+    ########################################################################
+    # C. 原始二维实验方案
+    ########################################################################
+
+    # 方案 A：diag(x,xy,xy^2,...)
+    MakeAData := proc(l::posint, vars::list, numops::nonnegint)
+        local x,y,D,i;
+
+        if nops(vars) < 2 then
+            error "方案 A 至少需要两个变量";
+        end if;
+
+        x := vars[1];
+        y := vars[2];
+        D := [seq(x*y^(i-1), i=1..l)];
+
+        return BuildSample(l,vars,numops,D);
+    end proc:
+
+
+    # 方案 B：diag(x+y,(x+y)^2,...)
+    MakeBData := proc(l::posint, vars::list, numops::nonnegint)
+        local x,y,D,i;
+
+        if nops(vars) < 2 then
+            error "方案 B 至少需要两个变量";
+        end if;
+
+        x := vars[1];
+        y := vars[2];
+        D := [seq((x+y)^i, i=1..l)];
+
+        return BuildSample(l,vars,numops,D);
+    end proc:
+
+
+    # 方案 C：对角元按 y 的指数每三个递增一次。
+    MakeCData := proc(l::posint, vars::list, numops::nonnegint)
+        local x,y,D,i;
+
+        if nops(vars) < 2 then
+            error "方案 C 至少需要两个变量";
+        end if;
+
+        x := vars[1];
+        y := vars[2];
+        D := [seq(x*y^iquo(i-1,3), i=1..l)];
+
+        return BuildSample(l,vars,numops,D);
+    end proc:
+
+
+    # 方案 D：循环使用各变量及其递增幂次。
+    MakeDData := proc(l::posint, vars::list, numops::nonnegint)
+        local n,D,i;
+
+        n := nops(vars);
+
+        if n = 0 then
+            error "vars 不能为空";
+        end if;
+
+        D := [seq(vars[(i mod n)+1]^(iquo(i,n)+1), i=0..l-1)];
+
+        return BuildSample(l,vars,numops,D);
+    end proc:
+
+
+    # 方案 E：循环使用相邻变量的乘积及递增幂次。
+    # 与原代码一样，该方案要求至少三个变量。
+    MakeEData := proc(l::posint, vars::list, numops::nonnegint)
+        local n,D,i;
+
+        n := nops(vars);
+
+        if n < 3 then
+            error "方案 E 至少需要三个变量";
+        end if;
+
+        D := [seq(
+            vars[(i mod n)+1]*
+            vars[((i+1) mod n)+1]^(iquo(i,n)+1),
+            i=0..l-1
+        )];
+
+        return BuildSample(l,vars,numops,D);
+    end proc:
+
+
+    ########################################################################
+    # D. 原代码中后续提出的多元扩展方案
+    ########################################################################
+
+    # 方案 A-product：全体变量乘积的递增幂次。
+    MakeAProductData := proc(l::posint, vars::list, numops::nonnegint)
+        local P,D,t,i;
+
+        if nops(vars) = 0 then
+            error "vars 不能为空";
+        end if;
+
+        P := mul(t,t in vars);
+        D := [seq(P^(i-1), i=1..l)];
+
+        return BuildSample(l,vars,numops,D);
+    end proc:
+
+
+    # 方案 AA：四个指定变量的平移因子乘积的递增幂次。
+    MakeAAData := proc(l::posint, vars::list, numops::nonnegint)
+        local P,D,i;
+
+        if nops(vars) <> 4 then
+            error "方案 AA 要求 vars 恰好包含四个变量";
+        end if;
+
+        P := (vars[1]-1)*(vars[2]-2)*(vars[3]-3)*(vars[4]-4);
+        D := [seq(P^(i-1), i=1..l)];
+
+        return BuildSample(l,vars,numops,D);
+    end proc:
+
+
+    # 方案 B-sum：全体变量之和的递增幂次。
+    MakeBSumData := proc(l::posint, vars::list, numops::nonnegint)
+        local P,t,D,i;
+
+        if nops(vars) = 0 then
+            error "vars 不能为空";
+        end if;
+
+        P := add(t,t in vars);
+        D := [seq(P^i, i=1..l)];
+
+        return BuildSample(l,vars,numops,D);
+    end proc:
